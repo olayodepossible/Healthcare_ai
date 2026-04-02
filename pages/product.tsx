@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, FormEvent } from 'react';
-import { useAuth } from '@clerk/nextjs';
+import { useAuth, useUser } from '@clerk/nextjs';
 import DatePicker from 'react-datepicker';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -11,15 +11,42 @@ import { Protect, PricingTable, UserButton } from '@clerk/nextjs';
 
 function ConsultationForm() {
     const { getToken } = useAuth();
-
+    const { user } = useUser();
     // Form state
     const [patientName, setPatientName] = useState('');
+    const [patientEmail, setPatientEmail] = useState('');
     const [visitDate, setVisitDate] = useState<Date | null>(new Date());
     const [notes, setNotes] = useState('');
 
     // Streaming state
     const [output, setOutput] = useState('');
     const [loading, setLoading] = useState(false);
+
+
+    const handleSendEmail = async (output: string) => {
+        const jwt = await getToken();
+        if (!jwt) {
+            return null;
+        }
+        if (!patientEmail.trim()) {
+            alert('Please enter the patient email before sending.');
+            return null;
+        }
+
+        return await fetch('/api/send-email', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${jwt}`,
+            },
+            body: JSON.stringify({
+                instruction: output,
+                patient_email: patientEmail.trim(),
+            }),
+        });
+    }
+
+
 
     async function handleSubmit(e: FormEvent) {
         e.preventDefault();
@@ -45,8 +72,10 @@ function ConsultationForm() {
             },
             body: JSON.stringify({
                 patient_name: patientName,
+                patient_email: patientEmail,
                 date_of_visit: visitDate?.toISOString().slice(0, 10),
                 notes,
+                logged_in_user: user?.fullName,
             }),
             onmessage(ev) {
                 buffer += ev.data;
@@ -82,6 +111,21 @@ function ConsultationForm() {
                         onChange={(e) => setPatientName(e.target.value)}
                         className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent dark:bg-gray-700 dark:text-white"
                         placeholder="Enter patient's full name"
+                    />
+                </div>
+
+                <div className="space-y-2">
+                    <label htmlFor="patient" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Patient Email
+                    </label>
+                    <input
+                        id="patient"
+                        type="text"
+                        required
+                        value={patientEmail}
+                        onChange={(e) => setPatientEmail(e.target.value)}
+                        className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent dark:bg-gray-700 dark:text-white"
+                        placeholder="Enter patient's Email Address"
                     />
                 </div>
 
@@ -131,11 +175,19 @@ function ConsultationForm() {
                             {output}
                         </ReactMarkdown>
                     </div>
+
+                    <button onClick={() => handleSendEmail(output)}
+                        type="submit" 
+                        className="w-full bg-gray-500 hover:bg-gray-700 disabled:bg-gray-400 text-white font-semibold py-3 px-6 rounded-lg transition-colors duration-200"
+                    >
+                        Send Email
+                    </button>
                 </section>
             )}
         </div>
     );
 }
+
 
 export default function Product() {
     return (
