@@ -35,6 +35,8 @@ API_KEY = _env_strip("OPENROUTER_API_KEY")
 BASE_URL = _env_strip("OPEN_ROUTER_BASE_URL")
 MODEL = "openai/gpt-4o-mini"
 
+client = OpenAI(base_url=BASE_URL, api_key=API_KEY)
+
 class Visit(BaseModel):
     patient_name: str
     patient_email: str
@@ -128,10 +130,10 @@ def _assistant_message_for_history(msg) -> dict:
 
 
 def _execute_send_email(instruction: str, patient_email: str) -> dict:
-    if not patient_email.strip():
+    patient_email = (patient_email or "").strip()
+    if not patient_email:
         return {"ok": False, "error": "patient_email is required."}
 
-    client = OpenAI(base_url=BASE_URL, api_key=API_KEY)
     messages = [
         {"role": "system", "content": SEND_EMAIL_AGENT_SYSTEM},
         {
@@ -151,8 +153,7 @@ def _execute_send_email(instruction: str, patient_email: str) -> dict:
             tools=SEND_EMAIL_TOOLS,
             tool_choice="auto",
         )
-        choice = response.choices[0]
-        msg = choice.message
+        msg = response.choices[0].message
         messages.append(_assistant_message_for_history(msg))
 
         if not msg.tool_calls:
@@ -163,56 +164,53 @@ def _execute_send_email(instruction: str, patient_email: str) -> dict:
             }
 
         tool_results = []
-        sent = None
+        success_response = None
         for tc in msg.tool_calls:
             if tc.function.name != "send_email_patient":
-                tool_results.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": json.dumps({"ok": False, "error": f"Unknown tool: {tc.function.name}"}),
-                    }
-                )
+                tool_results.append(_tool_error(tc.id, f"Unknown tool: {tc.function.name}"))
                 continue
             try:
-                args = json.loads(tc.function.arguments)
+                args = json.loads(tc.function.arguments or "{}")
             except json.JSONDecodeError as e:
-                tool_results.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": json.dumps({"ok": False, "error": f"Invalid JSON arguments: {e}"}),
-                    }
-                )
+                tool_results.append(_tool_error(tc.id, f"Invalid JSON arguments: {e}"))
                 continue
             subject = (args.get("subject") or "").strip()
             body = (args.get("body") or "").strip()
             if not subject or not body:
-                tool_results.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": json.dumps({"ok": False, "error": "subject and body are required."}),
-                    }
-                )
+                tool_results.append(_tool_error(tc.id, "subject and body are required."))
                 continue
-            # Recipient always from the authenticated request, not the model.
-            sent = send_email_patient_via_google_smtp(patient_email.strip(), subject, body)
-            tool_results.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(sent),
-                }
-            )
+            
+            # ✅ Always enforce backend email (never trust model)
+            result = send_email_patient_via_google_smtp(patient_email, subject, body)
+            tool_results.append(_tool_success(tc.id, result))
+            if result.get("ok"):
+                success_response = result
 
         messages.extend(tool_results)
 
-        if sent and sent.get("ok"):
-            return {"ok": True, "smtp": sent}
+        if success_response:
+            return {"ok": True, "smtp": success_response}
 
-    return {"ok": False, "error": "Exceeded tool-call turns without a successful send."}
+    return {"ok": False, "error": "Exceeded tool-call turns without a successful email send."}
 
+
+def _tool_error(tool_call_id: str, error_msg: str) -> dict:
+    return {
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "content": json.dumps({"ok": False, "error": error_msg}),
+    }
+
+
+def _tool_success(tool_call_id: str, payload: dict) -> dict:
+    return {
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "content": json.dumps(payload),
+    }
+
+
+    
 system_prompt = """
 You are provided with notes written by a doctor from a patient's visit.
 Your job is to summarize the visit for the doctor and provide an email.

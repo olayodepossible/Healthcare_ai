@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, FormEvent } from 'react';
+import { useState, FormEvent, useEffect } from 'react';
 import { useAuth, useUser } from '@clerk/nextjs';
 import DatePicker from 'react-datepicker';
 import ReactMarkdown from 'react-markdown';
@@ -21,7 +21,21 @@ function ConsultationForm() {
     // Streaming state
     const [output, setOutput] = useState('');
     const [loading, setLoading] = useState(false);
+    const [sendEmailLoading, setSendEmailLoading] = useState(false);
+    const [emailStatusModal, setEmailStatusModal] = useState<{
+        open: boolean;
+        variant: 'success' | 'error';
+        message: string;
+    }>({ open: false, variant: 'success', message: '' });
 
+    useEffect(() => {
+        if (!emailStatusModal.open) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setEmailStatusModal((m) => ({ ...m, open: false }));
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [emailStatusModal.open]);
 
     const handleSendEmail = async (output: string) => {
         const jwt = await getToken();
@@ -33,7 +47,7 @@ function ConsultationForm() {
             return null;
         }
 
-        return await fetch('/api/send-email', {
+        return fetch('/api/send-email', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -46,7 +60,53 @@ function ConsultationForm() {
         });
     }
 
+    async function handleSendEmailClick() {
+        setSendEmailLoading(true);
+        try {
+            const res = await handleSendEmail(output);
+            if (!res) return;
 
+            const data = (await res.json().catch(() => ({}))) as {
+                result?: { ok?: boolean; error?: string; smtp?: { to?: string } };
+            };
+
+            if (res.ok && data.result?.ok) {
+                const to = data.result.smtp?.to ?? patientEmail.trim();
+                setEmailStatusModal({
+                    open: true,
+                    variant: 'success',
+                    message: `Your message was sent successfully to ${to}.`,
+                });
+                return;
+            }
+
+            const errText =
+                (typeof data.result?.error === 'string' && data.result.error) ||
+                (!res.ok ? `Request failed (${res.status})` : 'The email could not be sent.');
+            setEmailStatusModal({
+                open: true,
+                variant: 'error',
+                message: errText,
+            });
+        } catch {
+            setEmailStatusModal({
+                open: true,
+                variant: 'error',
+                message: 'Network error. Please check your connection and try again.',
+            });
+        } finally {
+            setSendEmailLoading(false);
+        }
+    }
+
+    function handleEmailModalOk() {
+        setEmailStatusModal({ open: false, variant: 'success', message: '' });
+        setPatientName('');
+        setPatientEmail('');
+        setVisitDate(new Date());
+        setNotes('');
+        setOutput('');
+    }
 
     async function handleSubmit(e: FormEvent) {
         e.preventDefault();
@@ -176,13 +236,51 @@ function ConsultationForm() {
                         </ReactMarkdown>
                     </div>
 
-                    <button onClick={() => handleSendEmail(output)}
-                        type="submit" 
-                        className="w-full bg-gray-500 hover:bg-gray-700 disabled:bg-gray-400 text-white font-semibold py-3 px-6 rounded-lg transition-colors duration-200"
+                    <button
+                        onClick={() => void handleSendEmailClick()}
+                        type="button"
+                        disabled={sendEmailLoading}
+                        className="mt-4 w-full bg-gray-500 hover:bg-gray-700 disabled:bg-gray-400 text-white font-semibold py-3 px-6 rounded-lg transition-colors duration-200"
                     >
-                        Send Email
+                        {sendEmailLoading ? 'Sending…' : 'Send Email'}
                     </button>
                 </section>
+            )}
+
+            {emailStatusModal.open && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="email-status-title"
+                    onClick={() => setEmailStatusModal((m) => ({ ...m, open: false }))}
+                >
+                    <div
+                        className="w-full max-w-md rounded-xl bg-white dark:bg-gray-800 shadow-xl border border-gray-200 dark:border-gray-600 p-6"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <h2
+                            id="email-status-title"
+                            className={`text-lg font-semibold mb-2 ${
+                                emailStatusModal.variant === 'success'
+                                    ? 'text-green-700 dark:text-green-400'
+                                    : 'text-red-700 dark:text-red-400'
+                            }`}
+                        >
+                            {emailStatusModal.variant === 'success' ? 'Email sent' : 'Could not send email'}
+                        </h2>
+                        <p className="text-gray-600 dark:text-gray-300 text-sm leading-relaxed mb-6">
+                            {emailStatusModal.message}
+                        </p>
+                        <button
+                            type="button"
+                            onClick={handleEmailModalOk}
+                            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors"
+                        >
+                            OK
+                        </button>
+                    </div>
+                </div>
             )}
         </div>
     );
